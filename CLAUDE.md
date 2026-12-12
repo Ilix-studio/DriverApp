@@ -1,0 +1,39 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+@AGENTS.md
+
+## Project state
+
+Local Mart Driver: the delivery driver's app (Expo SDK 58, React Native 0.88, React 19.2, TypeScript strict). It talks to `local-mart/localMart-BE` (not `business-assistant`): drivers sign in with email and password, and an admin approves the account before deliveries appear. It was scaffolded from `MechantApp` and shares its design tokens and UI kit by copy (no shared package).
+
+Screens: Home (online switch, earnings, current delivery), Deliveries (Available / Current / Done), Delivery detail (pickup and drop-off, one action button), Profile (driver info, earnings list).
+
+- Package manager is npm, so use `npx`. `npx expo install` for new packages.
+- No test framework is configured.
+- `npm run lint` refuses to run on Node below 20.19.4; `npx eslint .` works as a fallback.
+
+## Commands
+
+```bash
+npm start            # expo start
+npm run android      # / ios / web
+npm run lint         # expo lint
+npm run typecheck    # tsc --noEmit
+```
+
+## Architecture
+
+- **Routing**: `src/app/_layout.tsx` loads Plus Jakarta Sans and renders a root `Stack`. `(tabs)` holds Home, Deliveries, Profile. Detail is `job/[id]`.
+- **State (TanStack Query + Redux Toolkit)**: server data lives in TanStack Query, client state in Redux. `src/api/` has `client.ts` (`apiRequest`: bearer token, `{ success, message, data }` envelope, `ApiError`, and sign-out on `UNAUTHENTICATED`/`TOKEN_EXPIRED`/`TOKEN_INVALID`), `errors.ts` (`errorMessage`), `query-client.ts` (the `QueryClient`; app foreground counts as focus), `mutate.ts` (`runMutation`, which runs a mutation outside a component through a `MutationObserver`) and `driver.ts` (query options and mutation options; the optimistic ones roll back on failure). `src/store/` keeps `store.ts` (only the token is persisted, in SecureStore), `slices/auth-slice.ts` (token, profile, status) and `slices/notice-slice.ts` (the error banner). Signing out clears the query cache. Screens still go through the same seam: read with `src/hooks/use-driver.ts` (`useDriverSync()` in the tabs layout is the only observer that fetches: it polls every 15 seconds and on returning to the foreground; `useX()` reads the cache with `enabled: false`), change only through `src/data/driver-api.ts`, and use `src/data/session.ts` for sign-in/out. `src/data/mappers.ts` converts wire shapes (rupees) to app shapes (paise). Root `_layout.tsx` wraps the app in `Provider` + `QueryClientProvider` + `PersistGate` and gates screens with `Stack.Protected`.
+- **Mock data (on for now)**: `appConfig.useMockData` (`src/config/app-config.ts`) is true unless `EXPO_PUBLIC_USE_MOCK_DATA=false`. Every call in `src/api/driver.ts` then goes to `src/api/mock-server.ts`, an in-memory stand-in with the server's rules (online, one delivery at a time, no going offline mid-delivery), seeded from `src/data/mock-deliveries.ts` (commodity orders by the kilo). Any sign-in works, and the login screen has "Continue with demo data". `DemoNotice` labels the login and Home screens as sample data. State resets on reload.
+- **Delivery flow**: `driverTransitions` in `driver-api.ts` is the only set of moves a driver can make (available, accepted, picked_up, delivered). It maps onto the merchant's order statuses: available/accepted = `ready`, picked_up = `out_for_delivery`, delivered = `delivered`. The merchant owns everything before `ready`. A driver holds one active delivery at a time and cannot go offline mid-delivery. The server enforces all of it (online, one at a time, first driver to accept wins), so the app shows the server's message when a move is refused.
+- **Trips and directions**: while the driver is online, `useDriverPosition` (`src/lib/driver-position.ts`, in the tabs layout) follows their position lightly (`watch-position.ts`; the `.web.ts` twin uses the browser's watch, because expo-location's web `watchPositionAsync` never calls back in SDK 58), and each deliveries poll sends it as `?lat=&lng=`. The backend then starts each `trip` from the driver and puts the quickest waiting delivery first. A delivery carries `trip` (`toShop`, `toCustomer` as km and minutes, `etaMinutes`), `shopPhotoUrl` (from the merchant's shop photo) and Google Maps `navigation` links; `distanceKm` is the trip's total. `Route` shows each stop's leg, and the delivery screen shows the shop photo and one "Navigate" button for the next stop (the shop, then the door; the door's link comes only once the delivery is yours). All of it is absent while the shop has no photo or the customer hasn't pinned the door. The mock deliveries carry sample positions and trips around Golaghat.
+- **Money**: integer minor units (paise) everywhere (`payoutMinor`). Format only with `formatMoney` from `src/config/app-config.ts`.
+- **Design tokens**: `src/constants/tokens.ts`. Never hard-code hex values. Use `AppText` for text and `Icon` (`src/components/ui/icon.tsx`, add new icons to its registry) for icons. Fonts are one family per weight, so don't use `fontWeight`.
+- **NativeWind**: NativeWind 4.2 (Tailwind 3.4) is set up: `className` works on React Native components. The pieces are `tailwind.config.js` (content `src/**`), `src/global.css` (imported first in `src/app/_layout.tsx`), `babel.config.js` (`jsxImportSource: "nativewind"`), `metro.config.js` (`withNativeWind`) and `nativewind-env.d.ts` (the `className` types). The Tailwind theme doesn't hold the design tokens yet, so Tailwind's default colours would break the no-hex rule. Add the palette to `theme.extend` before using colour classes. Restart Metro with `npx expo start -c` after changing the Tailwind config.
+- **UI kit** (`src/components/ui/`, the same files in DriverApp and MechantApp, kept in step by copy): `Card` (white panel, hairline border, soft `shadows.card`), `Button` (`primary` / `accent` / `secondary` / `ghost` / `danger`, `size="lg"`, optional trailing `icon`), `Hero` / `AuthHero` / `HeroStat` (the deep-green band under the status bar on the home tab and the sign-in screens; those screens hide their header), `Segmented` (tabs with counts), `SectionHeader`, `EmptyState`, `IconBadge` (icon on a tinted tile, by `Tone`), `Avatar` (initials), `Divider` ("or"), `TextField` (focus border, `prefix` / `suffix` / `hint`). `Screen` takes `top` (edge-to-edge, above the padded content) and `footer` (pinned under the scroll view, for a detail screen's one action). Shadows are `boxShadow` strings in `shadows` (`tokens.ts`). Give a `Pressable` a static `style` and its pressed feedback as `className="active:opacity-NN"`: NativeWind drops a function `style` on native, which left the old buttons unstyled.
+- **Status is never colour alone**: `StagePill` always shows a text label.
+- **Web is statically rendered** (`web.output: "static"`). Avoid client-only state during the initial render.
+- **Imports**: `@/*` maps to `src/*`. URL scheme is `driverapp`. `typedRoutes` and `reactCompiler` are on, so avoid manual `useMemo`/`useCallback`.
